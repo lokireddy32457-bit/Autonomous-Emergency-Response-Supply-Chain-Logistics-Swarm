@@ -5,10 +5,23 @@ from state import haversine_m, state
 STEP_METERS_PER_TICK = 380.0
 
 
+def _remaining_km(veh: dict) -> float:
+    route = veh.get("route") or []
+    idx = int(veh.get("route_index", 0))
+    if idx >= len(route) - 1:
+        return 0.0
+    total_m = 0.0
+    for i in range(idx, len(route) - 1):
+        total_m += haversine_m(route[i][0], route[i][1], route[i + 1][0], route[i + 1][1])
+    return total_m / 1000.0
+
+
 async def sim_loop() -> None:
     """Tick every 1s to advance en-route vehicles along their route polylines."""
+    tick = 0
     while True:
         await asyncio.sleep(1.0)
+        tick += 1
         for veh in state.vehicles:
             if veh["status"] != "en_route":
                 continue
@@ -69,5 +82,26 @@ async def sim_loop() -> None:
                         "route_index": veh["route_index"],
                         "route": veh["route"],
                         "previous_route": veh.get("previous_route", []),
+                    },
+                )
+
+        if tick % 10 == 0:
+            en_route = [v for v in state.vehicles if v["status"] == "en_route"]
+            if en_route:
+                parts = [f"{v['name']}: {_remaining_km(v):.1f}km remaining" for v in en_route]
+                bus.publish(
+                    "DispatchAgent",
+                    "All",
+                    "fleet_status",
+                    f"Fleet status - {'; '.join(parts)}.",
+                    {
+                        "vehicles": [
+                            {
+                                "id": v["id"],
+                                "name": v["name"],
+                                "remaining_km": round(_remaining_km(v), 2),
+                            }
+                            for v in en_route
+                        ]
                     },
                 )

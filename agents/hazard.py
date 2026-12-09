@@ -60,7 +60,7 @@ class HazardAgent:
         params = {
             "latitude": lats,
             "longitude": lngs,
-            "current": "precipitation,wind_speed_10m",
+            "current": "temperature_2m,precipitation,wind_speed_10m",
         }
         try:
             async with httpx.AsyncClient(timeout=6.0) as client:
@@ -70,9 +70,10 @@ class HazardAgent:
         except Exception as exc:
             bus.publish(
                 self.NAME,
-                "Coordinator",
-                "weather_error",
-                f"Open-Meteo weather check failed: {exc}",
+                "All",
+                "weather_status",
+                "weather feed unavailable",
+                {"error": type(exc).__name__},
             )
             return
 
@@ -80,9 +81,25 @@ class HazardAgent:
         advisories: list[str] = []
         for loc, item in zip(locations, results):
             current = item.get("current", {})
+            temp = float(current.get("temperature_2m", 0.0) or 0.0)
             precip = float(current.get("precipitation", 0.0) or 0.0)
             wind = float(current.get("wind_speed_10m", 0.0) or 0.0)
-            if precip > PRECIP_THRESHOLD_MM or wind > WIND_THRESHOLD_KMH:
+            elevated = precip > PRECIP_THRESHOLD_MM or wind > WIND_THRESHOLD_KMH
+            status_label = "elevated" if elevated else "normal"
+            bus.publish(
+                self.NAME,
+                "All",
+                "weather_status",
+                f"Weather @ {loc['name']}: {temp:.0f}C, {precip:.1f}mm rain, {wind:.0f}km/h wind - {status_label}",
+                {
+                    "location": loc["name"],
+                    "temperature_c": temp,
+                    "precipitation_mm": precip,
+                    "wind_kmh": wind,
+                    "status": status_label,
+                },
+            )
+            if elevated:
                 advisories.append(
                     f"{loc['name']} (precip {precip}mm, wind {wind}km/h)"
                 )
@@ -94,13 +111,6 @@ class HazardAgent:
                 "weather_advisory",
                 f"Weather advisory (Open-Meteo): elevated conditions at {'; '.join(advisories)}.",
                 {"advisories": advisories},
-            )
-        else:
-            bus.publish(
-                self.NAME,
-                "All",
-                "weather_ok",
-                f"Open-Meteo weather check OK across {len(locations)} hubs & camps.",
             )
 
     async def weather_loop(self) -> None:

@@ -18,6 +18,9 @@ class Coordinator:
 
     NAME = "Coordinator"
 
+    def __init__(self) -> None:
+        self._groq_failure_logged = False
+
     async def _summarize_with_llm(
         self, event_kind: str, context: dict[str, Any], fallback_summary: str, fallback_risk: str
     ) -> dict[str, str]:
@@ -57,9 +60,16 @@ class Coordinator:
                 if risk not in ("low", "medium", "high"):
                     risk = fallback_risk
                 if summary:
+                    self._groq_failure_logged = False
                     return {"summary": summary, "risk": risk, "llm": "groq"}
-        except Exception:
-            pass
+        except httpx.HTTPStatusError as exc:
+            if not self._groq_failure_logged:
+                print(f"[Coordinator] Groq API failed with HTTP {exc.response.status_code}")
+                self._groq_failure_logged = True
+        except Exception as exc:
+            if not self._groq_failure_logged:
+                print(f"[Coordinator] Groq API failed: {type(exc).__name__}")
+                self._groq_failure_logged = True
 
         return {"summary": fallback_summary, "risk": fallback_risk, "llm": "fallback"}
 
@@ -143,11 +153,12 @@ class Coordinator:
             fallback_summary,
             fallback_risk,
         )
+        tag = "(via Groq)" if llm_res["llm"] == "groq" else "(via fallback)"
         bus.publish(
             self.NAME,
             "All",
             "coordinator_summary",
-            f"[{llm_res['risk'].upper()} RISK] {llm_res['summary']}",
+            f"[{llm_res['risk'].upper()} RISK] {llm_res['summary']} {tag}",
             {"risk": llm_res["risk"], "llm": llm_res["llm"]},
         )
         return {
@@ -166,8 +177,8 @@ class Coordinator:
                 self.NAME,
                 "All",
                 "coordinator_summary",
-                f"[MEDIUM RISK] Hazard {hazard['id']} logged. No vehicles currently en route.",
-                {"risk": "medium", "rerouted": []},
+                f"[MEDIUM RISK] Hazard {hazard['id']} logged. No vehicles currently en route. (via fallback)",
+                {"risk": "medium", "rerouted": [], "llm": "fallback"},
             )
             return {"rerouted": [], "blocked": []}
 
@@ -230,11 +241,12 @@ class Coordinator:
             fallback_summary,
             fallback_risk,
         )
+        tag = "(via Groq)" if llm_res["llm"] == "groq" else "(via fallback)"
         bus.publish(
             self.NAME,
             "All",
             "coordinator_summary",
-            f"[{llm_res['risk'].upper()} RISK] {llm_res['summary']}",
+            f"[{llm_res['risk'].upper()} RISK] {llm_res['summary']} {tag}",
             {"risk": llm_res["risk"], "rerouted": rerouted, "blocked": blocked, "llm": llm_res["llm"]},
         )
         return {"rerouted": rerouted, "blocked": blocked, "summary": llm_res}
