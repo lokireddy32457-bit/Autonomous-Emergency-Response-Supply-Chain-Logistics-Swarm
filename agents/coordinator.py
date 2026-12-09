@@ -10,7 +10,18 @@ from agents.supply import supply_agent
 from bus import bus
 from state import state
 
-GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
+DEFAULT_LLM_BASE_URL = "https://api.groq.com/openai/v1"
+
+
+def _strip_code_fences(text: str) -> str:
+    s = text.strip()
+    if s.startswith("```"):
+        lines = s.splitlines()
+        if len(lines) >= 2 and lines[-1].strip().startswith("```"):
+            s = "\n".join(lines[1:-1]).strip()
+        else:
+            s = "\n".join(lines[1:]).strip()
+    return s
 
 
 class Coordinator:
@@ -19,16 +30,24 @@ class Coordinator:
     NAME = "Coordinator"
 
     def __init__(self) -> None:
-        self._groq_failure_logged = False
+        self._llm_failure_logged = False
 
     async def _summarize_with_llm(
         self, event_kind: str, context: dict[str, Any], fallback_summary: str, fallback_risk: str
     ) -> dict[str, str]:
-        api_key = os.getenv("GROQ_API_KEY", "").strip()
-        model = os.getenv("GROQ_MODEL", "llama-3.1-8b-instant").strip() or "llama-3.1-8b-instant"
+        api_key = os.getenv("LLM_API_KEY", "").strip()
+        if api_key:
+            base_url = os.getenv("LLM_BASE_URL", "").strip() or DEFAULT_LLM_BASE_URL
+            model = os.getenv("LLM_MODEL", "").strip() or "llama-3.1-8b-instant"
+        else:
+            api_key = os.getenv("GROQ_API_KEY", "").strip()
+            base_url = DEFAULT_LLM_BASE_URL
+            model = os.getenv("GROQ_MODEL", "llama-3.1-8b-instant").strip() or "llama-3.1-8b-instant"
+
         if not api_key:
             return {"summary": fallback_summary, "risk": fallback_risk, "llm": "fallback"}
 
+        url = f"{base_url.rstrip('/')}/chat/completions"
         system_prompt = (
             "You are an emergency logistics coordinator. Given structured facts about a "
             "dispatch or re-plan event, respond ONLY with JSON: "
@@ -48,28 +67,35 @@ class Coordinator:
         try:
             async with httpx.AsyncClient(timeout=8.0) as client:
                 resp = await client.post(
-                    GROQ_URL,
+                    url,
                     headers={"Authorization": f"Bearer {api_key}"},
                     json=payload,
                 )
+                if resp.status_code in (400, 422):
+                    payload_no_rf = {k: v for k, v in payload.items() if k != "response_format"}
+                    resp = await client.post(
+                        url,
+                        headers={"Authorization": f"Bearer {api_key}"},
+                        json=payload_no_rf,
+                    )
                 resp.raise_for_status()
                 content = resp.json()["choices"][0]["message"]["content"]
-                parsed = json.loads(content)
+                parsed = json.loads(_strip_code_fences(content))
                 summary = str(parsed.get("summary", "")).strip()
                 risk = str(parsed.get("risk", fallback_risk)).lower().strip()
                 if risk not in ("low", "medium", "high"):
                     risk = fallback_risk
                 if summary:
-                    self._groq_failure_logged = False
-                    return {"summary": summary, "risk": risk, "llm": "groq"}
+                    self._llm_failure_logged = False
+                    return {"summary": summary, "risk": risk, "llm": "llm"}
         except httpx.HTTPStatusError as exc:
-            if not self._groq_failure_logged:
-                print(f"[Coordinator] Groq API failed with HTTP {exc.response.status_code}")
-                self._groq_failure_logged = True
+            if not self._llm_failure_logged:
+                print(f"[Coordinator] LLM API failed with HTTP {exc.response.status_code}")
+                self._llm_failure_logged = True
         except Exception as exc:
-            if not self._groq_failure_logged:
-                print(f"[Coordinator] Groq API failed: {type(exc).__name__}")
-                self._groq_failure_logged = True
+            if not self._llm_failure_logged:
+                print(f"[Coordinator] LLM API failed: {type(exc).__name__}")
+                self._llm_failure_logged = True
 
         return {"summary": fallback_summary, "risk": fallback_risk, "llm": "fallback"}
 
@@ -153,7 +179,7 @@ class Coordinator:
             fallback_summary,
             fallback_risk,
         )
-        tag = "(via Groq)" if llm_res["llm"] == "groq" else "(via fallback)"
+        tag = "(via LLM)" if llm_res["llm"] == "llm" else "(via fallback)"
         bus.publish(
             self.NAME,
             "All",
@@ -241,7 +267,7 @@ class Coordinator:
             fallback_summary,
             fallback_risk,
         )
-        tag = "(via Groq)" if llm_res["llm"] == "groq" else "(via fallback)"
+        tag = "(via LLM)" if llm_res["llm"] == "llm" else "(via fallback)"
         bus.publish(
             self.NAME,
             "All",
