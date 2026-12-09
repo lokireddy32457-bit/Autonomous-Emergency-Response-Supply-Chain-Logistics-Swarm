@@ -95,12 +95,21 @@ class DispatchAgent:
         return vehicle
 
     def apply_replan(
-        self, vehicle: dict[str, Any], new_route_info: dict[str, Any]
-    ) -> None:
+        self,
+        vehicle: dict[str, Any],
+        new_route_info: dict[str, Any],
+        hazard: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         # Preserve remaining old route so UI can render the replaced path
         remaining_old = vehicle["route"][vehicle["route_index"] :]
         vehicle["previous_route"] = remaining_old
         vehicle["status"] = "rerouting"
+
+        old_m = sum(
+            haversine_m(remaining_old[i][0], remaining_old[i][1], remaining_old[i + 1][0], remaining_old[i + 1][1])
+            for i in range(max(0, len(remaining_old) - 1))
+        )
+        original_km = round(old_m / 1000.0, 2)
 
         bus.publish(
             self.NAME,
@@ -116,6 +125,16 @@ class DispatchAgent:
         vehicle["status"] = "en_route"
 
         dist_km = round(new_route_info.get("distance_m", 0.0) / 1000.0, 2)
+        comp = {
+            "vehicle_id": vehicle["id"],
+            "vehicle_name": vehicle["name"],
+            "original_km": original_km,
+            "new_km": dist_km,
+            "delta_km": round(dist_km - original_km, 2),
+            "hazard_avoided": f"{hazard['type']} ({hazard['id']})" if hazard else "hazard",
+            "risk": "medium",
+        }
+        state.route_comparisons.append(comp)
         bus.publish(
             self.NAME,
             "All",
@@ -128,8 +147,10 @@ class DispatchAgent:
                 "vehicle_id": vehicle["id"],
                 "distance_km": dist_km,
                 "detour": new_route_info.get("detour", False),
+                "comparison": comp,
             },
         )
+        return comp
 
 
 dispatch_agent = DispatchAgent()

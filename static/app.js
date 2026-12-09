@@ -18,15 +18,103 @@ const vehicleRoutes = new Map();
 const vehicleOldRoutes = new Map();
 
 const campSelect = document.getElementById("camp-select");
+const prioritySelect = document.getElementById("priority-select");
 const btnSend = document.getElementById("btn-send");
 const btnFlood = document.getElementById("btn-flood");
+const btnRain = document.getElementById("btn-rain");
+const btnAutopilot = document.getElementById("btn-autopilot");
+const autopilotLabel = document.getElementById("autopilot-label");
 const btnReset = document.getElementById("btn-reset");
 const vehicleCards = document.getElementById("vehicle-cards");
 const supplierCards = document.getElementById("supplier-cards");
+const weatherRows = document.getElementById("weather-rows");
+const agentNetwork = document.getElementById("agent-network");
+const agentComm = document.getElementById("agent-comm");
+const routeComparisons = document.getElementById("route-comparisons");
+const ordersTbody = document.getElementById("orders-tbody");
 const agentLog = document.getElementById("agent-log");
 const sseStatus = document.getElementById("sse-status");
+const kpiDelivered = document.getElementById("kpi-delivered");
+const kpiActive = document.getElementById("kpi-active");
+const kpiReroutes = document.getElementById("kpi-reroutes");
+const kpiHazards = document.getElementById("kpi-hazards");
+const kpiStock = document.getElementById("kpi-stock");
+const toastContainer = document.getElementById("toast-container");
+
+document.querySelectorAll(".tab-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const target = btn.dataset.tab;
+    document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b === btn));
+    document.querySelectorAll(".tab-pane").forEach((p) => p.classList.toggle("active", p.dataset.pane === target));
+  });
+});
+
+function showToast(text, kind = "info") {
+  if (!toastContainer) return;
+  const el = document.createElement("div");
+  el.className = `toast toast-${kind}`;
+  el.textContent = text;
+  toastContainer.appendChild(el);
+  setTimeout(() => el.remove(), 4500);
+}
 
 let currentState = null;
+
+const AGENTS = [
+  { id: "HazardAgent", label: "Hazard" },
+  { id: "SupplyAgent", label: "Supply" },
+  { id: "RouteAgent", label: "Route" },
+  { id: "DispatchAgent", label: "Dispatch" },
+  { id: "Coordinator", label: "Coordinator" },
+];
+const agentStats = new Map();
+
+function resetAgentStats() {
+  AGENTS.forEach((a) => {
+    const prev = agentStats.get(a.id);
+    if (prev && prev.timer) clearTimeout(prev.timer);
+    agentStats.set(a.id, { count: 0, status: "idle", lastMsg: "Waiting...", timer: null, pulse: false });
+  });
+  if (agentComm) agentComm.textContent = "Awaiting agent messages...";
+  renderAgentNetwork();
+}
+
+function renderAgentNetwork() {
+  if (!agentNetwork) return;
+  agentNetwork.innerHTML = AGENTS.map((a) => {
+    const s = agentStats.get(a.id) || { count: 0, status: "idle", lastMsg: "Waiting...", pulse: false };
+    return `
+      <div class="agent-card ${s.pulse ? "agent-pulse" : ""}">
+        <div class="agent-card-top">
+          <strong>${a.label}</strong>
+          <span class="agent-pill agent-status-${s.status}">${s.status}</span>
+          <span class="agent-cnt">${s.count}</span>
+        </div>
+        <div class="agent-last" title="${s.lastMsg}">${s.lastMsg}</div>
+      </div>`;
+  }).join("");
+}
+
+function recordAgentEvent(ev) {
+  const s = agentStats.get(ev.agent);
+  if (agentComm && ev.agent && ev.to) {
+    agentComm.textContent = `${ev.agent} \u2192 ${ev.to} (${ev.type})`;
+  }
+  if (!s) return;
+  s.count += 1;
+  s.status = "working";
+  s.lastMsg = ev.text || ev.type;
+  s.pulse = true;
+  if (s.timer) clearTimeout(s.timer);
+  s.timer = setTimeout(() => {
+    s.status = "idle";
+    s.pulse = false;
+    renderAgentNetwork();
+  }, 900);
+  renderAgentNetwork();
+}
+
+resetAgentStats();
 
 function makeCircleIcon(color, size = 14, border = "#ffffff") {
   return L.divIcon({
@@ -67,11 +155,12 @@ function renderStaticLayers(state) {
   });
 
   state.hazards.forEach((hz) => {
+    const color = hz.type === "road_closure" ? "#f59e0b" : "#ef4444";
     L.circle([hz.lat, hz.lng], {
       radius: hz.radius_m,
-      color: "#ef4444",
+      color,
       weight: 2,
-      fillColor: "#ef4444",
+      fillColor: color,
       fillOpacity: 0.28,
     })
       .bindPopup(`<strong>${hz.type.toUpperCase()}</strong> (${hz.id})<br/>Radius: ${hz.radius_m}m`)
@@ -92,12 +181,12 @@ function upsertVehicleOnMap(v) {
     marker.setTooltipContent(`${v.name} (${v.status})`);
   }
 
-  // Active route polyline
+  // Active route polyline (solid blue)
   const activeCoords = v.route && v.route.length ? v.route.slice(v.route_index || 0) : [];
   let poly = vehicleRoutes.get(v.id);
   if (activeCoords.length > 1 && v.status !== "delivered") {
     if (!poly) {
-      poly = L.polyline(activeCoords, { color: "#38bdf8", weight: 4, opacity: 0.9 }).addTo(
+      poly = L.polyline(activeCoords, { color: "#3b82f6", weight: 4, opacity: 0.9 }).addTo(
         layers.routes
       );
       vehicleRoutes.set(v.id, poly);
@@ -109,13 +198,13 @@ function upsertVehicleOnMap(v) {
     vehicleRoutes.delete(v.id);
   }
 
-  // Replaced route polyline (shown in dashed amber after re-plan)
+  // Replaced route polyline (dashed grey after re-plan)
   const oldCoords = v.previous_route || [];
   let oldPoly = vehicleOldRoutes.get(v.id);
   if (oldCoords.length > 1) {
     if (!oldPoly) {
       oldPoly = L.polyline(oldCoords, {
-        color: "#f59e0b",
+        color: "#94a3b8",
         weight: 3,
         dashArray: "6, 8",
         opacity: 0.85,
@@ -130,16 +219,120 @@ function upsertVehicleOnMap(v) {
   }
 }
 
-function renderStatusCards(state) {
-  vehicleCards.innerHTML = state.vehicles
-    .map(
-      (v) => `
-      <div class="status-row">
-        <span>${v.name}</span>
-        <span class="badge badge-${v.status}">${v.status.replace("_", " ")}</span>
-      </div>`
-    )
+function haversineKm(a, b) {
+  const toRad = (d) => (d * Math.PI) / 180;
+  const R = 6371;
+  const dLat = toRad(b[0] - a[0]);
+  const dLng = toRad(b[1] - a[1]);
+  const x =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(a[0])) * Math.cos(toRad(b[0])) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.atan2(Math.sqrt(x), Math.sqrt(1 - x));
+}
+
+function vehicleRemainingKm(v) {
+  const route = v.route || [];
+  const idx = v.route_index || 0;
+  if (idx >= route.length - 1) return 0;
+  let km = 0;
+  for (let i = idx; i < route.length - 1; i++) {
+    km += haversineKm(route[i], route[i + 1]);
+  }
+  return km;
+}
+
+function renderWeather(weatherMap) {
+  const entries = Object.values(weatherMap || {});
+  if (!entries.length) {
+    weatherRows.innerHTML = `<div class="empty-cell">Waiting for weather scan...</div>`;
+    return;
+  }
+  weatherRows.innerHTML = entries
+    .map((w) => {
+      const badgeCls =
+        w.source === "SIMULATED" || w.precipitation_mm >= 10
+          ? "w-red"
+          : w.status === "elevated"
+          ? "w-amber"
+          : "w-green";
+      const srcCls = w.source === "SIMULATED" ? "src-sim" : "src-real";
+      return `
+      <div class="weather-row">
+        <span class="w-loc">${w.location}</span>
+        <span class="w-vals">${Math.round(w.temperature_c)}°C · ${Number(w.precipitation_mm).toFixed(1)}mm · ${Math.round(w.wind_kmh)}km/h</span>
+        <span class="w-badges">
+          <span class="w-badge ${badgeCls}">${w.status}</span>
+          <span class="src-tag ${srcCls}">${w.source || "REAL"}</span>
+        </span>
+      </div>`;
+    })
     .join("");
+}
+
+function renderStatusCards(state) {
+  const ordersById = new Map((state.orders || []).map((o) => [o.id, o]));
+  vehicleCards.innerHTML = state.vehicles
+    .map((v) => {
+      const route = v.route || [];
+      const idx = v.route_index || 0;
+      const pct =
+        v.status === "delivered"
+          ? 100
+          : route.length > 1
+          ? Math.min(100, Math.round((idx / (route.length - 1)) * 100))
+          : 0;
+      const remKm = v.status === "en_route" ? vehicleRemainingKm(v) : 0;
+      const etaMin = v.status === "en_route" ? ((remKm * 1000) / 380 / 60).toFixed(1) : null;
+      const ord = v.order_id ? ordersById.get(v.order_id) : null;
+      const ordText = ord ? `${ord.id} (${ord.camp})` : "No active order";
+      return `
+      <div class="fleet-item">
+        <div class="status-row">
+          <span><strong>${v.name}</strong></span>
+          <span class="badge badge-${v.status}">${v.status.replace("_", " ")}</span>
+        </div>
+        <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+        <div class="fleet-meta">
+          <span>${ordText}</span>
+          <span>${v.status === "en_route" ? `${remKm.toFixed(1)}km · ${etaMin}m` : `${pct}%`}</span>
+        </div>
+      </div>`;
+    })
+    .join("");
+
+  // KPIs
+  const orders = state.orders || [];
+  kpiDelivered.textContent = orders.filter((o) => o.status === "delivered").length;
+  kpiActive.textContent = state.vehicles.filter((v) => v.status === "en_route" || v.status === "rerouting").length;
+  kpiReroutes.textContent = state.reroutes_count || 0;
+  kpiHazards.textContent = (state.hazards || []).length;
+  const totalStock = (state.suppliers || []).reduce(
+    (sum, s) => sum + Object.values(s.inventory || {}).reduce((a, b) => a + b, 0),
+    0
+  );
+  kpiStock.textContent = totalStock;
+
+  renderWeather(state.weather);
+
+  const comps = (state.route_comparisons || []).slice().reverse();
+  routeComparisons.innerHTML = comps.length
+    ? comps
+        .map((c) => {
+          const sign = c.delta_km >= 0 ? "+" : "";
+          return `
+      <div class="comp-card">
+        <div class="status-row">
+          <strong>${c.vehicle_name}</strong>
+          <span class="prio-badge prio-${c.risk === "high" ? "high" : "normal"}">${c.risk} risk</span>
+        </div>
+        <div class="fleet-meta">
+          <span>${c.original_km}km &rarr; ${c.new_km}km (${sign}${c.delta_km}km)</span>
+          <span>Avoided: ${c.hazard_avoided}</span>
+        </div>
+      </div>`;
+        })
+        .join("")
+    : `<div class="empty-cell">No reroutes yet</div>`;
 
   supplierCards.innerHTML = state.suppliers
     .map((s) => {
@@ -151,6 +344,27 @@ function renderStatusCards(state) {
       </div>`;
     })
     .join("");
+
+  const revOrders = (state.orders || []).slice().reverse();
+  ordersTbody.innerHTML = revOrders.length
+    ? revOrders
+        .map(
+          (o) => `
+      <tr>
+        <td>${o.camp}</td>
+        <td><span class="prio-badge prio-${o.priority}">${o.priority}</span></td>
+        <td><span class="status-chip status-${o.status}">${o.status.replace("_", " ")}</span></td>
+        <td>${o.supplier || "-"}</td>
+        <td>${o.vehicle || "-"}</td>
+        <td>${o.eta_min != null ? o.eta_min + "m" : "-"}</td>
+      </tr>`
+        )
+        .join("")
+    : `<tr><td colspan="6" class="empty-cell">No orders yet</td></tr>`;
+
+  const ap = state.autopilot || { running: false, step: "Idle" };
+  autopilotLabel.textContent = ap.step || "Idle";
+  btnAutopilot.disabled = !!ap.running;
 }
 
 async function refreshState() {
@@ -198,12 +412,28 @@ function connectSSE() {
           v.route = d.route;
           v.previous_route = d.previous_route || [];
           upsertVehicleOnMap(v);
+          renderStatusCards(currentState);
         }
       }
       return;
     }
 
+    if (ev.type === "weather_status" && ev.data && ev.data.location && currentState) {
+      currentState.weather = currentState.weather || {};
+      currentState.weather[ev.data.location] = ev.data;
+      renderWeather(currentState.weather);
+    }
+
+    if (ev.type === "autopilot_status") {
+      autopilotLabel.textContent = ev.data.step || ev.text;
+      btnAutopilot.disabled = !!ev.data.running;
+    }
+
     appendLog(ev);
+    recordAgentEvent(ev);
+    if (ev.type === "hazard_alert") showToast(ev.text, "danger");
+    if (ev.type === "vehicle_rerouted") showToast(ev.text, "warn");
+    if (ev.type === "vehicle_delivered") showToast(ev.text, "success");
     if (
       [
         "supply_allocated",
@@ -211,6 +441,7 @@ function connectSSE() {
         "vehicle_dispatched",
         "vehicle_rerouted",
         "vehicle_delivered",
+        "vehicle_returned",
         "hazard_alert",
         "system_reset",
       ].includes(ev.type)
@@ -228,6 +459,7 @@ btnSend.addEventListener("click", async () => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         camp_id: campSelect.value,
+        priority: prioritySelect.value,
         items: { water: 30, food: 25, medicine: 15, blankets: 15 },
       }),
     });
@@ -251,10 +483,38 @@ btnFlood.addEventListener("click", async () => {
   }
 });
 
+btnRain.addEventListener("click", async () => {
+  btnRain.disabled = true;
+  try {
+    await fetch("/api/weather/simulate_rain", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ camp_id: campSelect.value }),
+    });
+    await refreshState();
+  } finally {
+    btnRain.disabled = false;
+  }
+});
+
+btnAutopilot.addEventListener("click", async () => {
+  btnAutopilot.disabled = true;
+  agentLog.innerHTML = "";
+  resetAgentStats();
+  layers.vehicles.clearLayers();
+  layers.routes.clearLayers();
+  vehicleMarkers.clear();
+  vehicleRoutes.clear();
+  vehicleOldRoutes.clear();
+  await fetch("/api/autopilot/start", { method: "POST" });
+  await refreshState();
+});
+
 btnReset.addEventListener("click", async () => {
   btnReset.disabled = true;
   try {
     agentLog.innerHTML = "";
+    resetAgentStats();
     layers.vehicles.clearLayers();
     layers.routes.clearLayers();
     vehicleMarkers.clear();

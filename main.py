@@ -24,6 +24,7 @@ STATIC_DIR = Path(__file__).parent / "static"
 class ReliefRequest(BaseModel):
     camp_id: str
     items: dict[str, int]
+    priority: str = "normal"
 
 
 class HazardTriggerRequest(BaseModel):
@@ -31,6 +32,11 @@ class HazardTriggerRequest(BaseModel):
     lng: float | None = None
     radius_m: float = 800.0
     type: str = "flood"
+
+
+class RainSimRequest(BaseModel):
+    location_name: str | None = None
+    camp_id: str | None = None
 
 
 @asynccontextmanager
@@ -75,7 +81,7 @@ async def get_state() -> dict[str, Any]:
 
 @app.post("/api/requests")
 async def create_request(req: ReliefRequest) -> dict[str, Any]:
-    return await coordinator.handle_request(req.camp_id, req.items)
+    return await coordinator.handle_request(req.camp_id, req.items, priority=req.priority)
 
 
 @app.post("/api/hazard/trigger")
@@ -109,8 +115,113 @@ async def trigger_hazard(req: HazardTriggerRequest | None = None) -> dict[str, A
     return {"hazard": hazard, "replan": replan}
 
 
+autopilot_task: asyncio.Task | None = None
+
+
+def _pick_hazard_point(vehicle_idx: int = 0) -> tuple[float, float]:
+    active = [
+        v
+        for v in state.vehicles
+        if v["status"] in ("en_route", "rerouting") and v.get("route")
+    ]
+    if active:
+        veh = active[min(vehicle_idx, len(active) - 1)]
+        remaining = veh["route"][veh["route_index"] :]
+        if len(remaining) >= 3:
+            pt = remaining[max(1, int(len(remaining) * 0.45))]
+            return pt[0], pt[1]
+        return veh["position"]["lat"], veh["position"]["lng"]
+    return (17.4150, 78.4500) if vehicle_idx == 0 else (17.4350, 78.4200)
+
+
+async def _run_autopilot() -> None:
+    def _step(label: str, running: bool = True) -> None:
+        state.autopilot = {"running": running, "step": label}
+        bus.publish("System", "All", "autopilot_status", label, {"running": running, "step": label})
+
+    try:
+        _step("t=0s: Weather scan")
+        await hazard_agent.poll_weather_once()
+
+        await asyncio.sleep(3.0)
+        _step("t=3s: High-priority order (LB Nagar)")
+        await coordinator.handle_request(
+            "camp-lbnagar",
+            {"water": 30, "food": 25, "medicine": 15, "blankets": 15},
+            priority="high",
+        )
+
+        await asyncio.sleep(5.0)
+        _step("t=8s: Normal order (Kukatpally)")
+        await coordinator.handle_request(
+            "camp-kukatpally",
+            {"water": 25, "food": 20, "medicine": 10, "blankets": 10},
+            priority="normal",
+        )
+
+        await asyncio.sleep(12.0)
+        _step("t=20s: Flood zone on active route")
+        lat1, lng1 = _pick_hazard_point(0)
+        hz1 = hazard_agent.add_zone(lat1, lng1, 800.0, "flood")
+        await coordinator.handle_hazard(hz1)
+
+        await asyncio.sleep(15.0)
+        _step("t=35s: Road closure on another route")
+        lat2, lng2 = _pick_hazard_point(1)
+        hz2 = hazard_agent.add_zone(lat2, lng2, 800.0, "road_closure")
+        await coordinator.handle_hazard(hz2)
+
+        await asyncio.sleep(2.0)
+        _step("Completed", running=False)
+        bus.publish(
+            "Coordinator",
+            "All",
+            "coordinator_summary",
+            "[LOW RISK] Autopilot demo completed: weather scanned, 2 orders coordinated, 2 hazards handled. (via fallback)",
+            {"risk": "low", "llm": "fallback"},
+        )
+    except asyncio.CancelledError:
+        state.autopilot = {"running": False, "step": "Idle"}
+        raise
+
+
+@app.post("/api/weather/simulate_rain")
+async def simulate_rain(req: RainSimRequest | None = None) -> dict[str, Any]:
+    loc_name = req.location_name if req else None
+    if not loc_name and req and req.camp_id:
+        camp = state.get_camp(req.camp_id)
+        if camp:
+            loc_name = camp["name"]
+    if not loc_name and state.camps:
+        loc_name = state.camps[0]["name"]
+    if not loc_name:
+        return {"ok": False, "error": "No location available"}
+    ov = hazard_agent.set_rain_override(loc_name)
+    await hazard_agent.poll_weather_once()
+    return {"ok": True, "location": loc_name, "override": ov}
+
+
+@app.post("/api/autopilot/start")
+async def start_autopilot() -> dict[str, Any]:
+    global autopilot_task
+    if autopilot_task and not autopilot_task.done():
+        return {"status": "already_running", "autopilot": state.autopilot}
+    hazard_agent.clear_overrides()
+    state.reset()
+    bus.clear()
+    state.autopilot = {"running": True, "step": "t=0s: Starting autopilot"}
+    autopilot_task = asyncio.create_task(_run_autopilot())
+    return {"status": "started", "autopilot": state.autopilot}
+
+
 @app.post("/api/reset")
 async def reset_state() -> dict[str, Any]:
+    global autopilot_task
+    if autopilot_task and not autopilot_task.done():
+        autopilot_task.cancel()
+        await asyncio.gather(autopilot_task, return_exceptions=True)
+    autopilot_task = None
+    hazard_agent.clear_overrides()
     state.reset()
     bus.clear()
     bus.publish("System", "All", "system_reset", "Simulation state reset to seed data.")

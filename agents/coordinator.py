@@ -1,5 +1,7 @@
 import json
 import os
+import uuid
+from datetime import datetime, timezone
 from typing import Any
 
 import httpx
@@ -99,22 +101,46 @@ class Coordinator:
 
         return {"summary": fallback_summary, "risk": fallback_risk, "llm": "fallback"}
 
-    async def handle_request(self, camp_id: str, items: dict[str, int]) -> dict[str, Any]:
+    async def handle_request(
+        self, camp_id: str, items: dict[str, int], priority: str = "normal"
+    ) -> dict[str, Any]:
         camp = state.get_camp(camp_id)
         camp_name = camp["name"] if camp else camp_id
+        prio = "high" if str(priority).lower() == "high" else "normal"
+        order = {
+            "id": f"ord-{uuid.uuid4().hex[:6]}",
+            "camp_id": camp_id,
+            "camp": camp_name,
+            "items": dict(items),
+            "priority": prio,
+            "status": "pending",
+            "supplier": None,
+            "vehicle": None,
+            "eta_min": None,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        state.orders.append(order)
 
         bus.publish(
             self.NAME,
             "SupplyAgent",
             "request_supply",
-            f"Requesting relief supplies for {camp_name}: {items}.",
-            {"camp_id": camp_id, "items": items},
+            f"Requesting relief supplies for {camp_name} (priority={prio}): {items}.",
+            {"camp_id": camp_id, "items": items, "order_id": order["id"], "priority": prio},
         )
         sup_res = supply_agent.allocate(camp_id, items)
         if not sup_res["ok"]:
-            return {"ok": False, "error": sup_res.get("error", "Insufficient supply"), "dispatched": []}
+            order["status"] = "blocked"
+            return {
+                "ok": False,
+                "error": sup_res.get("error", "Insufficient supply"),
+                "dispatched": [],
+                "order": order,
+            }
 
+        order["status"] = "allocated"
         dispatched_vehicles: list[dict[str, Any]] = []
+        pending_allocs: list[dict[str, Any]] = []
         dest = {"lat": camp["lat"], "lng": camp["lng"]}
 
         for alloc in sup_res["allocations"]:
@@ -144,6 +170,13 @@ class Coordinator:
                 alloc["supplier_id"], camp_id, alloc["items"], route_info
             )
             if veh:
+                veh["order_id"] = order["id"]
+                eta_min = round((route_info["distance_m"] / 380.0) / 60.0, 1)
+                order["status"] = "dispatched"
+                order["status"] = "in_transit"
+                order["supplier"] = alloc["supplier_name"]
+                order["vehicle"] = veh["name"]
+                order["eta_min"] = eta_min
                 dispatched_vehicles.append(
                     {
                         "vehicle_id": veh["id"],
@@ -152,6 +185,12 @@ class Coordinator:
                         "distance_km": round(route_info["distance_m"] / 1000.0, 2),
                     }
                 )
+            else:
+                pending_allocs.append(alloc)
+
+        if not dispatched_vehicles and pending_allocs:
+            order["status"] = "pending"
+            order["_pending_allocs"] = pending_allocs
 
         fallback_risk = "medium" if sup_res.get("shortage") else "low"
         if dispatched_vehicles:
@@ -192,7 +231,39 @@ class Coordinator:
             "dispatched": dispatched_vehicles,
             "shortage": sup_res.get("shortage", {}),
             "summary": llm_res,
+            "order": {k: v for k, v in order.items() if not k.startswith("_")},
         }
+
+    async def dispatch_pending_orders(self) -> None:
+        pending = [o for o in state.orders if o["status"] == "pending" and o.get("_pending_allocs")]
+        if not pending:
+            return
+        pending.sort(key=lambda o: (0 if o["priority"] == "high" else 1, o["created_at"]))
+        for order in pending:
+            camp = state.get_camp(order["camp_id"])
+            if not camp:
+                continue
+            dest = {"lat": camp["lat"], "lng": camp["lng"]}
+            remaining_allocs = []
+            for alloc in order["_pending_allocs"]:
+                route_info = await route_agent.plan_route(
+                    alloc["origin"], dest, label=f"{alloc['supplier_name']} -> {camp['name']}"
+                )
+                if not route_info:
+                    remaining_allocs.append(alloc)
+                    continue
+                veh = dispatch_agent.dispatch(
+                    alloc["supplier_id"], order["camp_id"], alloc["items"], route_info
+                )
+                if veh:
+                    veh["order_id"] = order["id"]
+                    order["status"] = "in_transit"
+                    order["supplier"] = alloc["supplier_name"]
+                    order["vehicle"] = veh["name"]
+                    order["eta_min"] = round((route_info["distance_m"] / 380.0) / 60.0, 1)
+                else:
+                    remaining_allocs.append(alloc)
+            order["_pending_allocs"] = remaining_allocs
 
     async def handle_hazard(self, hazard: dict[str, Any]) -> dict[str, Any]:
         active_vehicles = [
@@ -218,6 +289,7 @@ class Coordinator:
 
         rerouted: list[str] = []
         blocked: list[str] = []
+        new_comps: list[dict[str, Any]] = []
 
         for veh in active_vehicles:
             remaining = veh["route"][veh["route_index"] :]
@@ -237,11 +309,16 @@ class Coordinator:
             )
             new_route = await route_agent.replan(veh)
             if new_route:
-                dispatch_agent.apply_replan(veh, new_route)
+                comp = dispatch_agent.apply_replan(veh, new_route, hazard=hit)
+                new_comps.append(comp)
                 rerouted.append(veh["name"])
+                state.reroutes_count += 1
             else:
                 veh["status"] = "blocked"
                 blocked.append(veh["name"])
+                ord_obj = state.get_order(veh.get("order_id") or "")
+                if ord_obj:
+                    ord_obj["status"] = "blocked"
 
         if rerouted or blocked:
             fallback_risk = "high" if blocked else "medium"
@@ -267,6 +344,8 @@ class Coordinator:
             fallback_summary,
             fallback_risk,
         )
+        for comp in new_comps:
+            comp["risk"] = llm_res["risk"]
         tag = "(via LLM)" if llm_res["llm"] == "llm" else "(via fallback)"
         bus.publish(
             self.NAME,

@@ -17,6 +17,19 @@ class HazardAgent:
 
     NAME = "HazardAgent"
 
+    def __init__(self) -> None:
+        self.rain_overrides: dict[str, dict[str, Any]] = {}
+
+    def set_rain_override(
+        self, location_name: str, precip_mm: float = 18.5, wind_kmh: float = 34.0
+    ) -> dict[str, Any]:
+        ov = {"precip_mm": precip_mm, "wind_kmh": wind_kmh, "triggered_hazard": False}
+        self.rain_overrides[location_name] = ov
+        return ov
+
+    def clear_overrides(self) -> None:
+        self.rain_overrides.clear()
+
     def add_zone(
         self,
         lat: float,
@@ -79,39 +92,60 @@ class HazardAgent:
 
         results = payload if isinstance(payload, list) else [payload]
         advisories: list[str] = []
+        auto_hazards: list[dict[str, Any]] = []
         for loc, item in zip(locations, results):
             current = item.get("current", {})
             temp = float(current.get("temperature_2m", 0.0) or 0.0)
             precip = float(current.get("precipitation", 0.0) or 0.0)
             wind = float(current.get("wind_speed_10m", 0.0) or 0.0)
+            ov = self.rain_overrides.get(loc["name"])
+            source = "REAL"
+            if ov:
+                precip = float(ov["precip_mm"])
+                wind = float(ov["wind_kmh"])
+                source = "SIMULATED"
             elevated = precip > PRECIP_THRESHOLD_MM or wind > WIND_THRESHOLD_KMH
             status_label = "elevated" if elevated else "normal"
+            prefix = "[SIMULATED] " if source == "SIMULATED" else ""
+            w_data = {
+                "location": loc["name"],
+                "temperature_c": temp,
+                "precipitation_mm": precip,
+                "wind_kmh": wind,
+                "status": status_label,
+                "source": source,
+            }
+            state.weather[loc["name"]] = w_data
             bus.publish(
                 self.NAME,
                 "All",
                 "weather_status",
-                f"Weather @ {loc['name']}: {temp:.0f}C, {precip:.1f}mm rain, {wind:.0f}km/h wind - {status_label}",
-                {
-                    "location": loc["name"],
-                    "temperature_c": temp,
-                    "precipitation_mm": precip,
-                    "wind_kmh": wind,
-                    "status": status_label,
-                },
+                f"{prefix}Weather @ {loc['name']}: {temp:.0f}C, {precip:.1f}mm rain, {wind:.0f}km/h wind - {status_label}",
+                w_data,
             )
             if elevated:
                 advisories.append(
-                    f"{loc['name']} (precip {precip}mm, wind {wind}km/h)"
+                    f"{loc['name']} ({source}: precip {precip}mm, wind {wind}km/h)"
                 )
+            if ov and not ov.get("triggered_hazard"):
+                ov["triggered_hazard"] = True
+                auto_hazards.append(loc)
 
         if advisories:
             bus.publish(
                 self.NAME,
                 "Coordinator",
                 "weather_advisory",
-                f"Weather advisory (Open-Meteo): elevated conditions at {'; '.join(advisories)}.",
+                f"Weather advisory: elevated conditions at {'; '.join(advisories)}.",
                 {"advisories": advisories},
             )
+
+        if auto_hazards:
+            from agents.coordinator import coordinator
+
+            for loc in auto_hazards:
+                hz = self.add_zone(loc["lat"], loc["lng"], 800.0, "flood")
+                await coordinator.handle_hazard(hz)
 
     async def weather_loop(self) -> None:
         # Initial check shortly after startup, then every 30s

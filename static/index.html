@@ -21,11 +21,26 @@
     </div>
     <div class="controls">
       <select id="camp-select" aria-label="Select Relief Camp"></select>
+      <select id="priority-select" aria-label="Select Priority">
+        <option value="normal">Normal</option>
+        <option value="high">High Priority</option>
+      </select>
       <button id="btn-send" class="btn btn-primary">Send Relief</button>
       <button id="btn-flood" class="btn btn-danger">Trigger Flood</button>
+      <button id="btn-rain" class="btn btn-warning">Simulate Heavy Rain</button>
+      <button id="btn-autopilot" class="btn btn-accent">Run Autopilot Demo</button>
+      <span id="autopilot-label" class="autopilot-label">Idle</span>
       <button id="btn-reset" class="btn btn-secondary">Reset</button>
     </div>
   </header>
+
+  <section class="kpi-strip" id="kpi-strip">
+    <div class="kpi-item"><span class="kpi-label">Orders Delivered</span><strong id="kpi-delivered">0</strong></div>
+    <div class="kpi-item"><span class="kpi-label">Active Deliveries</span><strong id="kpi-active">0</strong></div>
+    <div class="kpi-item"><span class="kpi-label">Reroutes Performed</span><strong id="kpi-reroutes">0</strong></div>
+    <div class="kpi-item"><span class="kpi-label">Hazards Active</span><strong id="kpi-hazards">0</strong></div>
+    <div class="kpi-item"><span class="kpi-label">Stock Remaining</span><strong id="kpi-stock">0</strong></div>
+  </section>
 
   <main class="workspace">
     <section class="map-section">
@@ -35,32 +50,85 @@
         <span><i class="dot dot-camp"></i> Relief Camp</span>
         <span><i class="dot dot-vehicle"></i> Vehicle</span>
         <span><i class="dot dot-hazard"></i> Flood Zone</span>
+        <span><i class="dot dot-closure"></i> Road Closure</span>
         <span><i class="line line-active"></i> Active Route</span>
         <span><i class="line line-old"></i> Replaced Route</span>
       </div>
     </section>
 
     <aside class="side-panel">
-      <div class="status-grid">
+      <div class="tab-bar">
+        <div class="tab-buttons">
+          <button class="tab-btn active" data-tab="agents">Agents</button>
+          <button class="tab-btn" data-tab="orders">Orders</button>
+          <button class="tab-btn" data-tab="telemetry">Weather / Fleet</button>
+          <button class="tab-btn" data-tab="log">Live Log</button>
+        </div>
+        <span id="sse-status" class="sse-pill">Connecting...</span>
+      </div>
+
+      <div class="tab-pane active" data-pane="agents">
         <div class="card">
-          <h2>Fleet Status</h2>
-          <div id="vehicle-cards" class="card-list"></div>
+          <h2>Agent Network</h2>
+          <div id="agent-network" class="agent-net-grid"></div>
+          <div id="agent-comm" class="agent-comm"></div>
         </div>
         <div class="card">
-          <h2>Supplier Stock</h2>
-          <div id="supplier-cards" class="card-list"></div>
+          <h2>Route Comparisons</h2>
+          <div id="route-comparisons" class="card-list"></div>
         </div>
       </div>
 
-      <div class="log-card">
-        <div class="log-header">
-          <h2>Live Agent Log</h2>
-          <span id="sse-status" class="sse-pill">Connecting...</span>
+      <div class="tab-pane" data-pane="orders">
+        <div class="card orders-card">
+          <h2>Orders</h2>
+          <div class="table-wrap">
+            <table class="orders-table">
+              <thead>
+                <tr>
+                  <th>Camp</th>
+                  <th>Priority</th>
+                  <th>Status</th>
+                  <th>Supplier</th>
+                  <th>Vehicle</th>
+                  <th>ETA</th>
+                </tr>
+              </thead>
+              <tbody id="orders-tbody"></tbody>
+            </table>
+          </div>
         </div>
-        <div id="agent-log" class="agent-log"></div>
+      </div>
+
+      <div class="tab-pane" data-pane="telemetry">
+        <div class="status-grid">
+          <div class="card">
+            <h2>Fleet Telemetry</h2>
+            <div id="vehicle-cards" class="card-list"></div>
+          </div>
+          <div class="card">
+            <h2>Supplier Stock</h2>
+            <div id="supplier-cards" class="card-list"></div>
+          </div>
+        </div>
+        <div class="card">
+          <h2>Live Weather (Open-Meteo / Overrides)</h2>
+          <div id="weather-rows" class="card-list"></div>
+        </div>
+      </div>
+
+      <div class="tab-pane" data-pane="log">
+        <div class="log-card">
+          <div class="log-header">
+            <h2>Live Agent Log</h2>
+          </div>
+          <div id="agent-log" class="agent-log"></div>
+        </div>
       </div>
     </aside>
   </main>
+
+  <div id="toast-container" class="toast-container"></div>
 
   <script
     src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"

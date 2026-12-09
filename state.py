@@ -29,6 +29,11 @@ class AppState:
         self.camps: list[dict[str, Any]] = []
         self.vehicles: list[dict[str, Any]] = []
         self.hazards: list[dict[str, Any]] = []
+        self.orders: list[dict[str, Any]] = []
+        self.autopilot: dict[str, Any] = {"running": False, "step": "Idle"}
+        self.weather: dict[str, dict[str, Any]] = {}
+        self.reroutes_count: int = 0
+        self.route_comparisons: list[dict[str, Any]] = []
         self.load_seed()
 
     def load_seed(self) -> None:
@@ -36,8 +41,15 @@ class AppState:
             raw = json.load(f)
         self.suppliers = copy.deepcopy(raw.get("suppliers", []))
         self.camps = copy.deepcopy(raw.get("camps", []))
+        for c in self.camps:
+            c.setdefault("received", {"water": 0, "food": 0, "medicine": 0, "blankets": 0})
         self.vehicles = copy.deepcopy(raw.get("vehicles", []))
         self.hazards = copy.deepcopy(raw.get("hazards", []))
+        self.orders = []
+        self.autopilot = {"running": False, "step": "Idle"}
+        self.weather = {}
+        self.reroutes_count = 0
+        self.route_comparisons = []
 
     def reset(self) -> None:
         self.load_seed()
@@ -46,8 +58,19 @@ class AppState:
         return {
             "suppliers": copy.deepcopy(self.suppliers),
             "camps": copy.deepcopy(self.camps),
-            "vehicles": copy.deepcopy(self.vehicles),
+            "vehicles": [
+                {k: v for k, v in copy.deepcopy(veh).items() if not k.startswith("_")}
+                for veh in self.vehicles
+            ],
             "hazards": copy.deepcopy(self.hazards),
+            "orders": [
+                {k: v for k, v in copy.deepcopy(o).items() if not k.startswith("_")}
+                for o in self.orders
+            ],
+            "autopilot": copy.deepcopy(self.autopilot),
+            "weather": copy.deepcopy(self.weather),
+            "reroutes_count": self.reroutes_count,
+            "route_comparisons": copy.deepcopy(self.route_comparisons),
         }
 
     def get_camp(self, camp_id: str) -> dict[str, Any] | None:
@@ -58,6 +81,9 @@ class AppState:
 
     def get_vehicle(self, vehicle_id: str) -> dict[str, Any] | None:
         return next((v for v in self.vehicles if v["id"] == vehicle_id), None)
+
+    def get_order(self, order_id: str) -> dict[str, Any] | None:
+        return next((o for o in self.orders if o["id"] == order_id), None)
 
 
 state = AppState()
