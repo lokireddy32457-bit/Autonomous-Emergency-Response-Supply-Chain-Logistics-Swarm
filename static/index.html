@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Autonomous Emergency Response &amp; Supply Chain Logistics Swarm</title>
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    crossorigin=""
+  />
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header class="top-banner">
+    <div class="title-group">
+      <h1>Emergency Logistics Swarm — Hyderabad</h1>
+      <span class="reality-badge">
+        REAL: weather (Open-Meteo), roads (OSRM) | SIMULATED: suppliers, vehicles, flood event
+      </span>
+    </div>
+    <div class="controls">
+      <select id="camp-select" aria-label="Select Relief Camp"></select>
+      <button id="btn-send" class="btn btn-primary">Send Relief</button>
+      <button id="btn-flood" class="btn btn-danger">Trigger Flood</button>
+      <button id="btn-reset" class="btn btn-secondary">Reset</button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <section class="map-section">
+      <div id="map"></div>
+      <div class="legend">
+        <span><i class="dot dot-supplier"></i> Supplier</span>
+        <span><i class="dot dot-camp"></i> Relief Camp</span>
+        <span><i class="dot dot-vehicle"></i> Vehicle</span>
+        <span><i class="dot dot-hazard"></i> Flood Zone</span>
+        <span><i class="line line-active"></i> Active Route</span>
+        <span><i class="line line-old"></i> Replaced Route</span>
+      </div>
+    </section>
+
+    <aside class="side-panel">
+      <div class="status-grid">
+        <div class="card">
+          <h2>Fleet Status</h2>
+          <div id="vehicle-cards" class="card-list"></div>
+        </div>
+        <div class="card">
+          <h2>Supplier Stock</h2>
+          <div id="supplier-cards" class="card-list"></div>
+        </div>
+      </div>
+
+      <div class="log-card">
+        <div class="log-header">
+          <h2>Live Agent Log</h2>
+          <span id="sse-status" class="sse-pill">Connecting...</span>
+        </div>
+        <div id="agent-log" class="agent-log"></div>
+      </div>
+    </aside>
+  </main>
+
+  <script
+    src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    crossorigin=""
+  ></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

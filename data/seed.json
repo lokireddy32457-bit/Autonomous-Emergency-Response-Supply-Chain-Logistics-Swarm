@@ -1,0 +1,109 @@
+{
+  "suppliers": [
+    {
+      "id": "sup-hitec",
+      "name": "Hitec City Relief Hub",
+      "lat": 17.4435,
+      "lng": 78.3772,
+      "inventory": {
+        "water": 200,
+        "food": 150,
+        "medicine": 80,
+        "blankets": 120
+      }
+    },
+    {
+      "id": "sup-charminar",
+      "name": "Charminar Central Depot",
+      "lat": 17.3616,
+      "lng": 78.4747,
+      "inventory": {
+        "water": 180,
+        "food": 200,
+        "medicine": 100,
+        "blankets": 150
+      }
+    },
+    {
+      "id": "sup-uppal",
+      "name": "Uppal Logistics Base",
+      "lat": 17.4058,
+      "lng": 78.5591,
+      "inventory": {
+        "water": 160,
+        "food": 140,
+        "medicine": 90,
+        "blankets": 100
+      }
+    }
+  ],
+  "camps": [
+    {
+      "id": "camp-lbnagar",
+      "name": "LB Nagar Relief Camp",
+      "lat": 17.3457,
+      "lng": 78.5522
+    },
+    {
+      "id": "camp-kukatpally",
+      "name": "Kukatpally Relief Camp",
+      "lat": 17.4948,
+      "lng": 78.3996
+    }
+  ],
+  "vehicles": [
+    {
+      "id": "veh-1",
+      "name": "Alpha-1 (Truck)",
+      "supplier_id": "sup-hitec",
+      "capacity": 120,
+      "status": "idle",
+      "position": { "lat": 17.4435, "lng": 78.3772 },
+      "route": [],
+      "route_index": 0,
+      "previous_route": [],
+      "destination_camp_id": null,
+      "cargo": {}
+    },
+    {
+      "id": "veh-2",
+      "name": "Alpha-2 (Van)",
+      "supplier_id": "sup-hitec",
+      "capacity": 60,
+      "status": "idle",
+      "position": { "lat": 17.4435, "lng": 78.3772 },
+      "route": [],
+      "route_index": 0,
+      "previous_route": [],
+      "destination_camp_id": null,
+      "cargo": {}
+    },
+    {
+      "id": "veh-3",
+      "name": "Bravo-1 (Truck)",
+      "supplier_id": "sup-charminar",
+      "capacity": 150,
+      "status": "idle",
+      "position": { "lat": 17.3616, "lng": 78.4747 },
+      "route": [],
+      "route_index": 0,
+      "previous_route": [],
+      "destination_camp_id": null,
+      "cargo": {}
+    },
+    {
+      "id": "veh-4",
+      "name": "Charlie-1 (Truck)",
+      "supplier_id": "sup-uppal",
+      "capacity": 120,
+      "status": "idle",
+      "position": { "lat": 17.4058, "lng": 78.5591 },
+      "route": [],
+      "route_index": 0,
+      "previous_route": [],
+      "destination_camp_id": null,
+      "cargo": {}
+    }
+  ],
+  "hazards": []
+}
