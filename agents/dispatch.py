@@ -3,6 +3,8 @@ from typing import Any
 from bus import bus
 from state import haversine_m, state
 
+MAX_ROUTE_COMPARISONS = 100
+
 
 class DispatchAgent:
     """Assigns idle vehicles to routes and updates them during re-planning."""
@@ -135,6 +137,8 @@ class DispatchAgent:
             "risk": "medium",
         }
         state.route_comparisons.append(comp)
+        if len(state.route_comparisons) > MAX_ROUTE_COMPARISONS:
+            state.route_comparisons = state.route_comparisons[-MAX_ROUTE_COMPARISONS:]
         bus.publish(
             self.NAME,
             "All",

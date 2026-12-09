@@ -79,20 +79,28 @@ function resetAgentStats() {
   renderAgentNetwork();
 }
 
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined && text !== null) node.textContent = String(text);
+  return node;
+}
+
 function renderAgentNetwork() {
   if (!agentNetwork) return;
-  agentNetwork.innerHTML = AGENTS.map((a) => {
+  const nodes = AGENTS.map((a) => {
     const s = agentStats.get(a.id) || { count: 0, status: "idle", lastMsg: "Waiting...", pulse: false };
-    return `
-      <div class="agent-card ${s.pulse ? "agent-pulse" : ""}">
-        <div class="agent-card-top">
-          <strong>${a.label}</strong>
-          <span class="agent-pill agent-status-${s.status}">${s.status}</span>
-          <span class="agent-cnt">${s.count}</span>
-        </div>
-        <div class="agent-last" title="${s.lastMsg}">${s.lastMsg}</div>
-      </div>`;
-  }).join("");
+    const card = el("div", `agent-card ${s.pulse ? "agent-pulse" : ""}`);
+    const top = el("div", "agent-card-top");
+    top.appendChild(el("strong", "", a.label));
+    top.appendChild(el("span", `agent-pill agent-status-${s.status}`, s.status));
+    top.appendChild(el("span", "agent-cnt", s.count));
+    const last = el("div", "agent-last", s.lastMsg);
+    last.title = String(s.lastMsg);
+    card.append(top, last);
+    return card;
+  });
+  agentNetwork.replaceChildren(...nodes);
 }
 
 function recordAgentEvent(ev) {
@@ -141,21 +149,33 @@ function renderStaticLayers(state) {
 
   state.suppliers.forEach((s) => {
     const inv = s.inventory;
+    const popup = el("div");
+    popup.appendChild(el("strong", "", s.name));
+    popup.appendChild(document.createElement("br"));
+    popup.appendChild(document.createTextNode(`Water: ${inv.water}, Food: ${inv.food}`));
+    popup.appendChild(document.createElement("br"));
+    popup.appendChild(document.createTextNode(`Medicine: ${inv.medicine}, Blankets: ${inv.blankets}`));
     L.marker([s.lat, s.lng], { icon: makeCircleIcon("#3b82f6", 15) })
-      .bindPopup(
-        `<strong>${s.name}</strong><br/>Water: ${inv.water}, Food: ${inv.food}<br/>Medicine: ${inv.medicine}, Blankets: ${inv.blankets}`
-      )
+      .bindPopup(popup)
       .addTo(layers.suppliers);
   });
 
   state.camps.forEach((c) => {
+    const popup = el("div");
+    popup.appendChild(el("strong", "", c.name));
+    popup.appendChild(document.createTextNode(" (Relief Camp)"));
     L.marker([c.lat, c.lng], { icon: makeCircleIcon("#22c55e", 16) })
-      .bindPopup(`<strong>${c.name}</strong> (Relief Camp)`)
+      .bindPopup(popup)
       .addTo(layers.camps);
   });
 
   state.hazards.forEach((hz) => {
     const color = hz.type === "road_closure" ? "#f59e0b" : "#ef4444";
+    const popup = el("div");
+    popup.appendChild(el("strong", "", String(hz.type).toUpperCase()));
+    popup.appendChild(document.createTextNode(` (${hz.id})`));
+    popup.appendChild(document.createElement("br"));
+    popup.appendChild(document.createTextNode(`Radius: ${hz.radius_m}m`));
     L.circle([hz.lat, hz.lng], {
       radius: hz.radius_m,
       color,
@@ -163,7 +183,7 @@ function renderStaticLayers(state) {
       fillColor: color,
       fillOpacity: 0.28,
     })
-      .bindPopup(`<strong>${hz.type.toUpperCase()}</strong> (${hz.id})<br/>Radius: ${hz.radius_m}m`)
+      .bindPopup(popup)
       .addTo(layers.hazards);
   });
 }
@@ -244,61 +264,70 @@ function vehicleRemainingKm(v) {
 function renderWeather(weatherMap) {
   const entries = Object.values(weatherMap || {});
   if (!entries.length) {
-    weatherRows.innerHTML = `<div class="empty-cell">Waiting for weather scan...</div>`;
+    weatherRows.replaceChildren(el("div", "empty-cell", "Waiting for weather scan..."));
     return;
   }
-  weatherRows.innerHTML = entries
-    .map((w) => {
-      const badgeCls =
-        w.source === "SIMULATED" || w.precipitation_mm >= 10
-          ? "w-red"
-          : w.status === "elevated"
-          ? "w-amber"
-          : "w-green";
-      const srcCls = w.source === "SIMULATED" ? "src-sim" : "src-real";
-      return `
-      <div class="weather-row">
-        <span class="w-loc">${w.location}</span>
-        <span class="w-vals">${Math.round(w.temperature_c)}°C · ${Number(w.precipitation_mm).toFixed(1)}mm · ${Math.round(w.wind_kmh)}km/h</span>
-        <span class="w-badges">
-          <span class="w-badge ${badgeCls}">${w.status}</span>
-          <span class="src-tag ${srcCls}">${w.source || "REAL"}</span>
-        </span>
-      </div>`;
-    })
-    .join("");
+  const nodes = entries.map((w) => {
+    const badgeCls =
+      w.source === "SIMULATED" || w.precipitation_mm >= 10
+        ? "w-red"
+        : w.status === "elevated"
+        ? "w-amber"
+        : "w-green";
+    const srcCls = w.source === "SIMULATED" ? "src-sim" : "src-real";
+    const row = el("div", "weather-row");
+    row.appendChild(el("span", "w-loc", w.location));
+    row.appendChild(
+      el(
+        "span",
+        "w-vals",
+        `${Math.round(w.temperature_c)}°C · ${Number(w.precipitation_mm).toFixed(1)}mm · ${Math.round(w.wind_kmh)}km/h`
+      )
+    );
+    const badges = el("span", "w-badges");
+    badges.appendChild(el("span", `w-badge ${badgeCls}`, w.status));
+    badges.appendChild(el("span", `src-tag ${srcCls}`, w.source || "REAL"));
+    row.appendChild(badges);
+    return row;
+  });
+  weatherRows.replaceChildren(...nodes);
 }
 
 function renderStatusCards(state) {
   const ordersById = new Map((state.orders || []).map((o) => [o.id, o]));
-  vehicleCards.innerHTML = state.vehicles
-    .map((v) => {
-      const route = v.route || [];
-      const idx = v.route_index || 0;
-      const pct =
-        v.status === "delivered"
-          ? 100
-          : route.length > 1
-          ? Math.min(100, Math.round((idx / (route.length - 1)) * 100))
-          : 0;
-      const remKm = v.status === "en_route" ? vehicleRemainingKm(v) : 0;
-      const etaMin = v.status === "en_route" ? ((remKm * 1000) / 380 / 60).toFixed(1) : null;
-      const ord = v.order_id ? ordersById.get(v.order_id) : null;
-      const ordText = ord ? `${ord.id} (${ord.camp})` : "No active order";
-      return `
-      <div class="fleet-item">
-        <div class="status-row">
-          <span><strong>${v.name}</strong></span>
-          <span class="badge badge-${v.status}">${v.status.replace("_", " ")}</span>
-        </div>
-        <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
-        <div class="fleet-meta">
-          <span>${ordText}</span>
-          <span>${v.status === "en_route" ? `${remKm.toFixed(1)}km · ${etaMin}m` : `${pct}%`}</span>
-        </div>
-      </div>`;
-    })
-    .join("");
+  const fleetNodes = state.vehicles.map((v) => {
+    const route = v.route || [];
+    const idx = v.route_index || 0;
+    const pct =
+      v.status === "delivered"
+        ? 100
+        : route.length > 1
+        ? Math.min(100, Math.round((idx / (route.length - 1)) * 100))
+        : 0;
+    const remKm = v.status === "en_route" ? vehicleRemainingKm(v) : 0;
+    const etaMin = v.status === "en_route" ? ((remKm * 1000) / 380 / 60).toFixed(1) : null;
+    const ord = v.order_id ? ordersById.get(v.order_id) : null;
+    const ordText = ord ? `${ord.id} (${ord.camp})` : "No active order";
+
+    const item = el("div", "fleet-item");
+    const row = el("div", "status-row");
+    const nameWrap = el("span");
+    nameWrap.appendChild(el("strong", "", v.name));
+    row.appendChild(nameWrap);
+    row.appendChild(el("span", `badge badge-${v.status}`, String(v.status).replace("_", " ")));
+
+    const track = el("div", "progress-track");
+    const fill = el("div", "progress-fill");
+    fill.style.width = `${pct}%`;
+    track.appendChild(fill);
+
+    const meta = el("div", "fleet-meta");
+    meta.appendChild(el("span", "", ordText));
+    meta.appendChild(el("span", "", v.status === "en_route" ? `${remKm.toFixed(1)}km · ${etaMin}m` : `${pct}%`));
+    item.append(row, track, meta);
+    return item;
+  });
+  vehicleCards.replaceChildren(...fleetNodes);
 
   // KPIs
   const orders = state.orders || [];
@@ -315,52 +344,57 @@ function renderStatusCards(state) {
   renderWeather(state.weather);
 
   const comps = (state.route_comparisons || []).slice().reverse();
-  routeComparisons.innerHTML = comps.length
-    ? comps
-        .map((c) => {
-          const sign = c.delta_km >= 0 ? "+" : "";
-          return `
-      <div class="comp-card">
-        <div class="status-row">
-          <strong>${c.vehicle_name}</strong>
-          <span class="prio-badge prio-${c.risk === "high" ? "high" : "normal"}">${c.risk} risk</span>
-        </div>
-        <div class="fleet-meta">
-          <span>${c.original_km}km &rarr; ${c.new_km}km (${sign}${c.delta_km}km)</span>
-          <span>Avoided: ${c.hazard_avoided}</span>
-        </div>
-      </div>`;
-        })
-        .join("")
-    : `<div class="empty-cell">No reroutes yet</div>`;
+  if (comps.length) {
+    const compNodes = comps.map((c) => {
+      const sign = c.delta_km >= 0 ? "+" : "";
+      const card = el("div", "comp-card");
+      const row = el("div", "status-row");
+      row.appendChild(el("strong", "", c.vehicle_name));
+      row.appendChild(el("span", `prio-badge prio-${c.risk === "high" ? "high" : "normal"}`, `${c.risk} risk`));
+      const meta = el("div", "fleet-meta");
+      meta.appendChild(el("span", "", `${c.original_km}km \u2192 ${c.new_km}km (${sign}${c.delta_km}km)`));
+      meta.appendChild(el("span", "", `Avoided: ${c.hazard_avoided}`));
+      card.append(row, meta);
+      return card;
+    });
+    routeComparisons.replaceChildren(...compNodes);
+  } else {
+    routeComparisons.replaceChildren(el("div", "empty-cell", "No reroutes yet"));
+  }
 
-  supplierCards.innerHTML = state.suppliers
-    .map((s) => {
-      const i = s.inventory;
-      return `
-      <div class="stock-row">
-        <div class="stock-name">${s.name}</div>
-        <div class="stock-nums">W:${i.water} F:${i.food} M:${i.medicine} B:${i.blankets}</div>
-      </div>`;
-    })
-    .join("");
+  const supNodes = state.suppliers.map((s) => {
+    const i = s.inventory;
+    const row = el("div", "stock-row");
+    row.appendChild(el("div", "stock-name", s.name));
+    row.appendChild(el("div", "stock-nums", `W:${i.water} F:${i.food} M:${i.medicine} B:${i.blankets}`));
+    return row;
+  });
+  supplierCards.replaceChildren(...supNodes);
 
   const revOrders = (state.orders || []).slice().reverse();
-  ordersTbody.innerHTML = revOrders.length
-    ? revOrders
-        .map(
-          (o) => `
-      <tr>
-        <td>${o.camp}</td>
-        <td><span class="prio-badge prio-${o.priority}">${o.priority}</span></td>
-        <td><span class="status-chip status-${o.status}">${o.status.replace("_", " ")}</span></td>
-        <td>${o.supplier || "-"}</td>
-        <td>${o.vehicle || "-"}</td>
-        <td>${o.eta_min != null ? o.eta_min + "m" : "-"}</td>
-      </tr>`
-        )
-        .join("")
-    : `<tr><td colspan="6" class="empty-cell">No orders yet</td></tr>`;
+  if (revOrders.length) {
+    const orderRows = revOrders.map((o) => {
+      const tr = document.createElement("tr");
+      tr.appendChild(el("td", "", o.camp));
+      const prioTd = document.createElement("td");
+      prioTd.appendChild(el("span", `prio-badge prio-${o.priority}`, o.priority));
+      tr.appendChild(prioTd);
+      const statusTd = document.createElement("td");
+      statusTd.appendChild(el("span", `status-chip status-${o.status}`, String(o.status).replace("_", " ")));
+      tr.appendChild(statusTd);
+      tr.appendChild(el("td", "", o.supplier || "-"));
+      tr.appendChild(el("td", "", o.vehicle || "-"));
+      tr.appendChild(el("td", "", o.eta_min != null ? `${o.eta_min}m` : "-"));
+      return tr;
+    });
+    ordersTbody.replaceChildren(...orderRows);
+  } else {
+    const tr = document.createElement("tr");
+    const td = el("td", "empty-cell", "No orders yet");
+    td.colSpan = 6;
+    tr.appendChild(td);
+    ordersTbody.replaceChildren(tr);
+  }
 
   const ap = state.autopilot || { running: false, step: "Idle" };
   autopilotLabel.textContent = ap.step || "Idle";
@@ -378,13 +412,14 @@ async function refreshState() {
 
 function appendLog(ev) {
   if (ev.type === "vehicle_position") return;
-  const div = document.createElement("div");
-  div.className = `log-entry agent-${ev.agent}`;
+  const div = el("div", `log-entry agent-${ev.agent}`);
   const timeStr = new Date(ev.timestamp).toLocaleTimeString();
-  div.innerHTML = `
-    <div class="log-meta">[${timeStr}] <strong>${ev.agent}</strong> &rarr; ${ev.to} (${ev.type})</div>
-    <div>${ev.text}</div>
-  `;
+  const meta = el("div", "log-meta");
+  meta.appendChild(document.createTextNode(`[${timeStr}] `));
+  meta.appendChild(el("strong", "", ev.agent));
+  meta.appendChild(document.createTextNode(` \u2192 ${ev.to} (${ev.type})`));
+  const body = el("div", "", ev.text);
+  div.append(meta, body);
   agentLog.appendChild(div);
   agentLog.scrollTop = agentLog.scrollHeight;
 }
@@ -499,7 +534,7 @@ btnRain.addEventListener("click", async () => {
 
 btnAutopilot.addEventListener("click", async () => {
   btnAutopilot.disabled = true;
-  agentLog.innerHTML = "";
+  agentLog.replaceChildren();
   resetAgentStats();
   layers.vehicles.clearLayers();
   layers.routes.clearLayers();
@@ -513,7 +548,7 @@ btnAutopilot.addEventListener("click", async () => {
 btnReset.addEventListener("click", async () => {
   btnReset.disabled = true;
   try {
-    agentLog.innerHTML = "";
+    agentLog.replaceChildren();
     resetAgentStats();
     layers.vehicles.clearLayers();
     layers.routes.clearLayers();

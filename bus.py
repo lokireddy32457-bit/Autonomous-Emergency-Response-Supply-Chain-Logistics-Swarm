@@ -3,6 +3,9 @@ from datetime import datetime, timezone
 from typing import Any
 
 
+MAX_SSE_SUBSCRIBERS = 32
+
+
 class MessageBus:
     """In-memory pub/sub message bus with SSE subscriber queues."""
 
@@ -42,7 +45,9 @@ class MessageBus:
                 pass
         return event
 
-    def subscribe(self) -> asyncio.Queue[dict[str, Any]]:
+    def subscribe(self) -> asyncio.Queue[dict[str, Any]] | None:
+        if len(self._subscribers) >= MAX_SSE_SUBSCRIBERS:
+            return None
         q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=256)
         self._subscribers.add(q)
         return q

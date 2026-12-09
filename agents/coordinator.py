@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import uuid
@@ -13,6 +14,8 @@ from bus import bus
 from state import state
 
 DEFAULT_LLM_BASE_URL = "https://api.groq.com/openai/v1"
+LLM_MAX_CONCURRENT = 3
+LLM_SEMAPHORE_TIMEOUT_S = 1.5
 
 
 def _strip_code_fences(text: str) -> str:
@@ -33,6 +36,8 @@ class Coordinator:
 
     def __init__(self) -> None:
         self._llm_failure_logged = False
+        self._llm_sem = asyncio.Semaphore(LLM_MAX_CONCURRENT)
+        self._pending_dispatch_lock = asyncio.Lock()
 
     async def _summarize_with_llm(
         self, event_kind: str, context: dict[str, Any], fallback_summary: str, fallback_risk: str
@@ -67,6 +72,11 @@ class Coordinator:
             ],
         }
         try:
+            await asyncio.wait_for(self._llm_sem.acquire(), timeout=LLM_SEMAPHORE_TIMEOUT_S)
+        except asyncio.TimeoutError:
+            return {"summary": fallback_summary, "risk": fallback_risk, "llm": "fallback"}
+
+        try:
             async with httpx.AsyncClient(timeout=8.0) as client:
                 resp = await client.post(
                     url,
@@ -81,8 +91,18 @@ class Coordinator:
                         json=payload_no_rf,
                     )
                 resp.raise_for_status()
-                content = resp.json()["choices"][0]["message"]["content"]
-                parsed = json.loads(_strip_code_fences(content))
+                resp_data = resp.json()
+                if not isinstance(resp_data, dict):
+                    raise ValueError("Invalid LLM JSON payload")
+                choices = resp_data.get("choices")
+                if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+                    raise ValueError("Invalid LLM choices")
+                message = choices[0].get("message")
+                if not isinstance(message, dict) or not isinstance(message.get("content"), str):
+                    raise ValueError("Invalid LLM message content")
+                parsed = json.loads(_strip_code_fences(message["content"]))
+                if not isinstance(parsed, dict):
+                    raise ValueError("Invalid LLM parsed JSON object")
                 summary = str(parsed.get("summary", "")).strip()
                 risk = str(parsed.get("risk", fallback_risk)).lower().strip()
                 if risk not in ("low", "medium", "high"):
@@ -98,12 +118,15 @@ class Coordinator:
             if not self._llm_failure_logged:
                 print(f"[Coordinator] LLM API failed: {type(exc).__name__}")
                 self._llm_failure_logged = True
+        finally:
+            self._llm_sem.release()
 
         return {"summary": fallback_summary, "risk": fallback_risk, "llm": "fallback"}
 
     async def handle_request(
         self, camp_id: str, items: dict[str, int], priority: str = "normal"
     ) -> dict[str, Any]:
+        gen = state.generation
         camp = state.get_camp(camp_id)
         camp_name = camp["name"] if camp else camp_id
         prio = "high" if str(priority).lower() == "high" else "normal"
@@ -131,6 +154,7 @@ class Coordinator:
         sup_res = supply_agent.allocate(camp_id, items)
         if not sup_res["ok"]:
             order["status"] = "blocked"
+            state.prune_completed_orders()
             return {
                 "ok": False,
                 "error": sup_res.get("error", "Insufficient supply"),
@@ -139,6 +163,8 @@ class Coordinator:
             }
 
         order["status"] = "allocated"
+        order["_total_allocs"] = len(sup_res["allocations"])
+        order["_delivered_allocs"] = 0
         dispatched_vehicles: list[dict[str, Any]] = []
         pending_allocs: list[dict[str, Any]] = []
         dest = {"lat": camp["lat"], "lng": camp["lng"]}
@@ -156,7 +182,10 @@ class Coordinator:
                 dest,
                 label=f"{alloc['supplier_name']} -> {camp_name}",
             )
+            if state.generation != gen:
+                return {"ok": False, "error": "Simulation reset", "dispatched": []}
             if not route_info:
+                pending_allocs.append(alloc)
                 continue
 
             bus.publish(
@@ -172,10 +201,17 @@ class Coordinator:
             if veh:
                 veh["order_id"] = order["id"]
                 eta_min = round((route_info["distance_m"] / 380.0) / 60.0, 1)
-                order["status"] = "dispatched"
                 order["status"] = "in_transit"
-                order["supplier"] = alloc["supplier_name"]
-                order["vehicle"] = veh["name"]
+                order["supplier"] = (
+                    f"{order['supplier']}, {alloc['supplier_name']}"
+                    if order["supplier"]
+                    else alloc["supplier_name"]
+                )
+                order["vehicle"] = (
+                    f"{order['vehicle']}, {veh['name']}"
+                    if order["vehicle"]
+                    else veh["name"]
+                )
                 order["eta_min"] = eta_min
                 dispatched_vehicles.append(
                     {
@@ -188,9 +224,12 @@ class Coordinator:
             else:
                 pending_allocs.append(alloc)
 
-        if not dispatched_vehicles and pending_allocs:
-            order["status"] = "pending"
+        if pending_allocs:
             order["_pending_allocs"] = pending_allocs
+            if not dispatched_vehicles:
+                order["status"] = "pending"
+        elif not dispatched_vehicles:
+            order["status"] = "blocked"
 
         fallback_risk = "medium" if sup_res.get("shortage") else "low"
         if dispatched_vehicles:
@@ -218,6 +257,8 @@ class Coordinator:
             fallback_summary,
             fallback_risk,
         )
+        if state.generation != gen:
+            return {"ok": False, "error": "Simulation reset", "dispatched": []}
         tag = "(via LLM)" if llm_res["llm"] == "llm" else "(via fallback)"
         bus.publish(
             self.NAME,
@@ -235,37 +276,56 @@ class Coordinator:
         }
 
     async def dispatch_pending_orders(self) -> None:
-        pending = [o for o in state.orders if o["status"] == "pending" and o.get("_pending_allocs")]
-        if not pending:
-            return
-        pending.sort(key=lambda o: (0 if o["priority"] == "high" else 1, o["created_at"]))
-        for order in pending:
-            camp = state.get_camp(order["camp_id"])
-            if not camp:
-                continue
-            dest = {"lat": camp["lat"], "lng": camp["lng"]}
-            remaining_allocs = []
-            for alloc in order["_pending_allocs"]:
-                route_info = await route_agent.plan_route(
-                    alloc["origin"], dest, label=f"{alloc['supplier_name']} -> {camp['name']}"
-                )
-                if not route_info:
-                    remaining_allocs.append(alloc)
+        gen = state.generation
+        async with self._pending_dispatch_lock:
+            if state.generation != gen:
+                return
+            pending = [
+                o
+                for o in state.orders
+                if o.get("_pending_allocs") and o["status"] != "blocked"
+            ]
+            if not pending:
+                return
+            pending.sort(key=lambda o: (0 if o["priority"] == "high" else 1, o["created_at"]))
+            for order in pending:
+                camp = state.get_camp(order["camp_id"])
+                if not camp:
                     continue
-                veh = dispatch_agent.dispatch(
-                    alloc["supplier_id"], order["camp_id"], alloc["items"], route_info
-                )
-                if veh:
-                    veh["order_id"] = order["id"]
-                    order["status"] = "in_transit"
-                    order["supplier"] = alloc["supplier_name"]
-                    order["vehicle"] = veh["name"]
-                    order["eta_min"] = round((route_info["distance_m"] / 380.0) / 60.0, 1)
-                else:
-                    remaining_allocs.append(alloc)
-            order["_pending_allocs"] = remaining_allocs
+                dest = {"lat": camp["lat"], "lng": camp["lng"]}
+                remaining_allocs = []
+                for alloc in order["_pending_allocs"]:
+                    route_info = await route_agent.plan_route(
+                        alloc["origin"], dest, label=f"{alloc['supplier_name']} -> {camp['name']}"
+                    )
+                    if state.generation != gen:
+                        return
+                    if not route_info:
+                        remaining_allocs.append(alloc)
+                        continue
+                    veh = dispatch_agent.dispatch(
+                        alloc["supplier_id"], order["camp_id"], alloc["items"], route_info
+                    )
+                    if veh:
+                        veh["order_id"] = order["id"]
+                        order["status"] = "in_transit"
+                        order["supplier"] = (
+                            f"{order['supplier']}, {alloc['supplier_name']}"
+                            if order["supplier"]
+                            else alloc["supplier_name"]
+                        )
+                        order["vehicle"] = (
+                            f"{order['vehicle']}, {veh['name']}"
+                            if order["vehicle"]
+                            else veh["name"]
+                        )
+                        order["eta_min"] = round((route_info["distance_m"] / 380.0) / 60.0, 1)
+                    else:
+                        remaining_allocs.append(alloc)
+                order["_pending_allocs"] = remaining_allocs
 
     async def handle_hazard(self, hazard: dict[str, Any]) -> dict[str, Any]:
+        gen = state.generation
         active_vehicles = [
             v for v in state.vehicles if v["status"] in ("en_route", "rerouting")
         ]
@@ -308,6 +368,8 @@ class Coordinator:
                 {"vehicle_id": veh["id"], "hazard_id": hit["id"]},
             )
             new_route = await route_agent.replan(veh)
+            if state.generation != gen:
+                return {"rerouted": [], "blocked": []}
             if new_route:
                 comp = dispatch_agent.apply_replan(veh, new_route, hazard=hit)
                 new_comps.append(comp)
@@ -344,6 +406,8 @@ class Coordinator:
             fallback_summary,
             fallback_risk,
         )
+        if state.generation != gen:
+            return {"rerouted": [], "blocked": []}
         for comp in new_comps:
             comp["risk"] = llm_res["risk"]
         tag = "(via LLM)" if llm_res["llm"] == "llm" else "(via fallback)"
@@ -354,6 +418,7 @@ class Coordinator:
             f"[{llm_res['risk'].upper()} RISK] {llm_res['summary']} {tag}",
             {"risk": llm_res["risk"], "rerouted": rerouted, "blocked": blocked, "llm": llm_res["llm"]},
         )
+        state.prune_completed_orders()
         return {"rerouted": rerouted, "blocked": blocked, "summary": llm_res}
 
 

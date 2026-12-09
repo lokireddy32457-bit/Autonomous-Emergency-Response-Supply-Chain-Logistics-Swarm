@@ -25,6 +25,13 @@ A multi-agent emergency logistics coordination system built with FastAPI, plain 
    ```
 4. Open `http://127.0.0.1:8000` in your browser.
 
+## Running tests
+
+```powershell
+pip install -r requirements-dev.txt
+pytest
+```
+
 ## How Autopilot Works
 
 Clicking **Run Autopilot Demo** calls `POST /api/autopilot/start`, which resets the simulation and runs an autonomous timeline:

@@ -1,5 +1,8 @@
+import asyncio
+import copy
 import json
 import math
+import time
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +13,10 @@ from state import haversine_m, state
 
 OSRM_BASE = "https://router.project-osrm.org/route/v1/driving"
 FALLBACK_PATH = Path(__file__).parent.parent / "data" / "fallback_routes.json"
+OSRM_MAX_CONCURRENT = 4
+OSRM_SEMAPHORE_TIMEOUT_S = 2.0
+OSRM_CACHE_MAX_ENTRIES = 64
+OSRM_CACHE_TTL_S = 300.0
 
 
 def route_hits_hazard(
@@ -31,26 +38,80 @@ class RouteAgent:
 
     NAME = "RouteAgent"
 
+    def __init__(self) -> None:
+        self._osrm_sem = asyncio.Semaphore(OSRM_MAX_CONCURRENT)
+        self._route_cache: dict[tuple[Any, ...], tuple[float, list[dict[str, Any]]]] = {}
+
+    def _get_cached(self, key: tuple[Any, ...]) -> list[dict[str, Any]] | None:
+        entry = self._route_cache.get(key)
+        if not entry:
+            return None
+        ts, routes = entry
+        if time.monotonic() - ts >= OSRM_CACHE_TTL_S:
+            self._route_cache.pop(key, None)
+            return None
+        return copy.deepcopy(routes)
+
+    def _set_cached(self, key: tuple[Any, ...], routes: list[dict[str, Any]]) -> None:
+        now = time.monotonic()
+        expired = [k for k, (ts, _) in self._route_cache.items() if now - ts >= OSRM_CACHE_TTL_S]
+        for k in expired:
+            self._route_cache.pop(k, None)
+        while len(self._route_cache) >= OSRM_CACHE_MAX_ENTRIES:
+            oldest_key = min(self._route_cache, key=lambda k: self._route_cache[k][0])
+            self._route_cache.pop(oldest_key, None)
+        self._route_cache[key] = (now, copy.deepcopy(routes))
+
     async def _call_osrm(
         self, waypoints: list[tuple[float, float]], alternatives: bool = True
     ) -> list[dict[str, Any]]:
+        use_alts = bool(alternatives and len(waypoints) == 2)
+        cache_key = (
+            tuple((round(float(lat), 6), round(float(lng), 6)) for lat, lng in waypoints),
+            use_alts,
+        )
+        cached = self._get_cached(cache_key)
+        if cached is not None:
+            return cached
+
         coord_str = ";".join(f"{lng},{lat}" for lat, lng in waypoints)
         url = f"{OSRM_BASE}/{coord_str}"
         params = {
-            "alternatives": "true" if alternatives and len(waypoints) == 2 else "false",
+            "alternatives": "true" if use_alts else "false",
             "overview": "full",
             "geometries": "geojson",
         }
-        async with httpx.AsyncClient(timeout=8.0) as client:
-            resp = await client.get(url, params=params)
-            resp.raise_for_status()
-            data = resp.json()
+        await asyncio.wait_for(self._osrm_sem.acquire(), timeout=OSRM_SEMAPHORE_TIMEOUT_S)
+        try:
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                resp = await client.get(url, params=params)
+                resp.raise_for_status()
+                data = resp.json()
+        finally:
+            self._osrm_sem.release()
+
+        if not isinstance(data, dict):
+            raise ValueError("Invalid OSRM response: expected JSON object")
+        raw_routes = data.get("routes")
+        if not isinstance(raw_routes, list):
+            raise ValueError("Invalid OSRM response: missing routes list")
 
         routes = []
-        for r in data.get("routes", []):
-            geom = r.get("geometry", {}).get("coordinates", [])
+        for r in raw_routes:
+            if not isinstance(r, dict):
+                continue
+            geom_obj = r.get("geometry")
+            if not isinstance(geom_obj, dict):
+                continue
+            geom = geom_obj.get("coordinates")
+            if not isinstance(geom, list):
+                continue
             # OSRM returns [lng, lat]; convert to [lat, lng]
-            latlngs = [[c[1], c[0]] for c in geom]
+            latlngs = [
+                [float(c[1]), float(c[0])]
+                for c in geom
+                if isinstance(c, (list, tuple)) and len(c) >= 2
+            ]
             if latlngs:
                 routes.append(
                     {
@@ -61,6 +122,8 @@ class RouteAgent:
                         "detour": False,
                     }
                 )
+        if routes:
+            self._set_cached(cache_key, routes)
         return routes
 
     def _perpendicular_waypoints(
@@ -148,7 +211,7 @@ class RouteAgent:
 
         if osrm_failed or not osrm_routes:
             fb = self._load_fallback(origin, dest)
-            if fb:
+            if fb and route_hits_hazard(fb["coordinates"], state.hazards) is None:
                 bus.publish(
                     self.NAME,
                     "Coordinator",

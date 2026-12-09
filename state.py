@@ -25,6 +25,7 @@ class AppState:
     """In-memory application state seeded from data/seed.json."""
 
     def __init__(self) -> None:
+        self.generation: int = 0
         self.suppliers: list[dict[str, Any]] = []
         self.camps: list[dict[str, Any]] = []
         self.vehicles: list[dict[str, Any]] = []
@@ -52,6 +53,7 @@ class AppState:
         self.route_comparisons = []
 
     def reset(self) -> None:
+        self.generation += 1
         self.load_seed()
 
     def snapshot(self) -> dict[str, Any]:
@@ -84,6 +86,22 @@ class AppState:
 
     def get_order(self, order_id: str) -> dict[str, Any] | None:
         return next((o for o in self.orders if o["id"] == order_id), None)
+
+    def prune_completed_orders(self, max_completed: int = 200) -> int:
+        referenced_ids = {v.get("order_id") for v in self.vehicles if v.get("order_id")}
+        eligible_indices = [
+            idx
+            for idx, o in enumerate(self.orders)
+            if o.get("status") in ("delivered", "blocked")
+            and not o.get("_pending_allocs")
+            and o.get("id") not in referenced_ids
+        ]
+        excess = len(eligible_indices) - max_completed
+        if excess <= 0:
+            return 0
+        to_remove = set(eligible_indices[:excess])
+        self.orders = [o for idx, o in enumerate(self.orders) if idx not in to_remove]
+        return excess
 
 
 state = AppState()

@@ -17,6 +17,8 @@ def _remaining_km(veh: dict) -> float:
 
 
 async def _complete_delivery(veh: dict, tick: int) -> None:
+    if veh.get("status") == "delivered":
+        return
     veh["status"] = "delivered"
     veh["_return_at"] = tick + 5
     camp = state.get_camp(veh.get("destination_camp_id") or "")
@@ -27,8 +29,22 @@ async def _complete_delivery(veh: dict, tick: int) -> None:
             received[k] = received.get(k, 0) + int(qty)
     ord_obj = state.get_order(veh.get("order_id") or "")
     if ord_obj:
-        ord_obj["status"] = "delivered"
-        ord_obj["eta_min"] = 0.0
+        ord_obj["_delivered_allocs"] = ord_obj.get("_delivered_allocs", 0) + 1
+        other_active = any(
+            v["id"] != veh["id"]
+            and v.get("order_id") == ord_obj["id"]
+            and v.get("status") in ("en_route", "rerouting")
+            for v in state.vehicles
+        )
+        has_pending = bool(ord_obj.get("_pending_allocs"))
+        all_fulfilled = ord_obj["_delivered_allocs"] >= ord_obj.get("_total_allocs", 1)
+        if not has_pending and not other_active and all_fulfilled:
+            ord_obj["status"] = "delivered"
+            ord_obj["eta_min"] = 0.0
+        elif other_active:
+            ord_obj["status"] = "in_transit"
+        elif has_pending:
+            ord_obj["status"] = "pending"
     bus.publish(
         "DispatchAgent",
         "All",
@@ -36,6 +52,7 @@ async def _complete_delivery(veh: dict, tick: int) -> None:
         f"{veh['name']} arrived at {camp_name} and delivered relief cargo.",
         {"vehicle_id": veh["id"], "camp_id": veh.get("destination_camp_id"), "order_id": veh.get("order_id")},
     )
+    state.prune_completed_orders()
 
 
 async def sim_loop() -> None:
@@ -46,6 +63,7 @@ async def sim_loop() -> None:
     while True:
         await asyncio.sleep(1.0)
         tick += 1
+        gen = state.generation
         returned_any = False
         for veh in state.vehicles:
             if veh["status"] == "delivered" and veh.get("_return_at") and tick >= veh["_return_at"]:
@@ -117,8 +135,12 @@ async def sim_loop() -> None:
                     },
                 )
 
-        if returned_any:
+        if returned_any or (
+            tick % 10 == 0 and any(o.get("_pending_allocs") and o["status"] != "blocked" for o in state.orders)
+        ):
             await coordinator.dispatch_pending_orders()
+        if state.generation != gen:
+            continue
 
         if tick % 10 == 0:
             en_route = [v for v in state.vehicles if v["status"] == "en_route"]
